@@ -28,16 +28,24 @@ if st.button("Create clips", type="primary"):
             source.write_bytes(uploaded.getbuffer())
         else:
             import yt_dlp
-            opts = {"outtmpl": str(work / "source.%(ext)s"), "format": "bestvideo*+bestaudio/best", "merge_output_format": "mp4", "noplaylist": True, "quiet": True, "no_warnings": True}
-            try:
-                with yt_dlp.YoutubeDL(opts) as ydl:
-                    ydl.download([url.strip()])
-            except Exception:
-                # Fallback: use YouTube's best single-file format if separate streams are unavailable.
-                fallback = dict(opts)
-                fallback["format"] = "best"
-                with yt_dlp.YoutubeDL(fallback) as ydl:
-                    ydl.download([url.strip()])
+            # YouTube now requires JavaScript challenge solving for many videos.
+            # nodejs is installed by Streamlit from packages.txt; yt-dlp-ejs is
+            # installed through the default extra and its scripts are fetched from GitHub.
+            opts = {
+                "outtmpl": str(work / "source.%(ext)s"),
+                "format": "best/bestvideo*+bestaudio",
+                "merge_output_format": "mp4",
+                "noplaylist": True,
+                "quiet": True,
+                "no_warnings": False,
+                "js_runtimes": {"node": {}},
+                "remote_components": {"ejs:github"},
+                "retries": 3,
+                "fragment_retries": 3,
+                "socket_timeout": 30
+            }
+            with yt_dlp.YoutubeDL(opts) as ydl:
+                ydl.download([url.strip()])
             found = [p for p in work.glob("source.*") if p.is_file()]
             if not found:
                 raise RuntimeError("URL se video nahi mili. Video file upload karke try karein.")
@@ -60,7 +68,12 @@ if st.button("Create clips", type="primary"):
             st.download_button(f"Download clip {i}", out.read_bytes(), file_name=out.name, mime="video/mp4", key=f"clip{i}")
         st.success("Clips tayyar hain. Publish karne se pehle har clip check karein.")
     except Exception as e:
-        st.error(f"Error: {e}")
+        message = str(e)
+        if "Requested format is not available" in message or "challenge" in message.lower() or "javascript runtime" in message.lower():
+            st.error("YouTube ne is cloud server ko video formats nahi diye. NOVA ab JavaScript challenge support ke sath try karti hai. Agar phir bhi yahi error aaye to YouTube ne cloud IP ko block kiya ho sakta hai; us surat mein video file upload karein.")
+            st.caption("Technical detail: " + message[-900:])
+        else:
+            st.error(f"Error: {message}")
     finally:
         shutil.rmtree(work, ignore_errors=True)
 st.caption("Note: TikTok, Instagram aur YouTube auto-publishing ke liye official API approval aur account authorization chahiye.")
