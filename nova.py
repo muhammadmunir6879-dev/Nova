@@ -28,9 +28,16 @@ if st.button("Create clips", type="primary"):
             source.write_bytes(uploaded.getbuffer())
         else:
             import yt_dlp
-            opts = {"outtmpl": str(work / "source.%(ext)s"), "format": "best[ext=mp4]/best", "noplaylist": True, "quiet": True}
-            with yt_dlp.YoutubeDL(opts) as ydl:
-                ydl.download([url.strip()])
+            opts = {"outtmpl": str(work / "source.%(ext)s"), "format": "bestvideo*+bestaudio/best", "merge_output_format": "mp4", "noplaylist": True, "quiet": True, "no_warnings": True}
+            try:
+                with yt_dlp.YoutubeDL(opts) as ydl:
+                    ydl.download([url.strip()])
+            except Exception:
+                # Fallback: use YouTube's best single-file format if separate streams are unavailable.
+                fallback = dict(opts)
+                fallback["format"] = "best"
+                with yt_dlp.YoutubeDL(fallback) as ydl:
+                    ydl.download([url.strip()])
             found = [p for p in work.glob("source.*") if p.is_file()]
             if not found:
                 raise RuntimeError("URL se video nahi mili. Video file upload karke try karein.")
