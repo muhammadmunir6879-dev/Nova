@@ -138,8 +138,8 @@ def get_source():
             errors.append(str(e))
             src.unlink(missing_ok=True)
     detail=" ".join(errors)[-1500:]
-    if "403" in detail or "Forbidden" in detail:
-        raise RuntimeError("YouTube ne Streamlit cloud server ko HTTP 403 diya. Deno/EJS support install ho chuka ho sakta hai, lekin YouTube server-side block ko guarantee se bypass nahi kiya ja sakta. Isi video ko 'Upload from phone' option se upload karo. Details: "+detail)
+    if "403" in detail or "Forbidden" in detail or "not a bot" in detail.lower() or "sign in to confirm" in detail.lower():
+        raise RuntimeError("YouTube ne NOVA ke cloud server ko bot-check / HTTP 403 ki wajah se block kiya. Iska koi YouTube API key ya normal code switch guaranteed fix nahi karta. Apni ya licensed video ko YouTube Studio se phone mein save/export karke 'Upload from phone' se upload karo. Technical details log mein hide kar di gayi hain.")
     raise RuntimeError("YouTube download failed. Check the link and try phone upload. "+detail)
 
 def timecode(t):
@@ -229,7 +229,8 @@ else:
             st.session_state["nova_oauth_state"]=state
             from urllib.parse import urlencode
             auth_url="https://platform.postiz.com/oauth/authorize?"+urlencode({
-                "client_id":POSTIZ_CLIENT_ID,"response_type":"code","state":state
+                "client_id":POSTIZ_CLIENT_ID,"response_type":"code","state":state,
+                "redirect_uri":POSTIZ_REDIRECT_URI
             })
             st.link_button("Continue to Postiz sign-in",auth_url,use_container_width=True)
         st.caption("Tap Connect, then Continue to Postiz sign-in and approve access.")
@@ -285,7 +286,7 @@ else:
                         for account in chosen:
                             raw=str(account.get("identifier") or account.get("provider") or account.get("name") or "").lower()
                             platform="tiktok" if "tiktok" in raw else "instagram" if "instagram" in raw else "x" if "twitter" in raw or raw=="x" else raw
-                            payload={"type":"schedule","date":(base+timedelta(hours=gap_hours*i)).isoformat(),"shortLink":False,"tags":[],"posts":[{"integration":{"id":account["id"]},"value":[{"content":caption+"\n\n"+transcript[:180],"media":[{"id":media["id"],"path":media["path"]}]}],"settings":{"__type":platform}}]}
+                            payload={"type":"schedule","date":(base+timedelta(hours=gap_hours*i)).isoformat(),"shortLink":False,"tags":[],"posts":[{"integration":{"id":account["id"]},"value":[{"content":caption+"\n\n"+transcript[:180],"image":[{"id":media["id"],"path":media["path"]}]}],"settings":{"__type":platform}}]}
                             posted=requests.post(postiz_url+"/posts",headers={"Authorization":token,"Content-Type":"application/json"},json=payload,timeout=60)
                             posted.raise_for_status()
                             done+=1; progress.progress(done/total)
