@@ -82,42 +82,34 @@ with st.sidebar:
     burn_subtitles=st.toggle("Burn subtitles",True)
     st.divider()
     st.subheader("📲 Social accounts")
-    st.caption("Connect with Postiz OAuth. No personal API key is entered in NOVA.")
+    st.caption("Free publishing through your own Buffer account.")
     postiz_url="https://api.postiz.com/public/v1"
 
-POSTIZ_CLIENT_ID=st.secrets.get("POSTIZ_CLIENT_ID","")
-POSTIZ_CLIENT_SECRET=st.secrets.get("POSTIZ_CLIENT_SECRET","")
-POSTIZ_REDIRECT_URI=st.secrets.get("POSTIZ_REDIRECT_URI","https://czpesdekx.streamlit.app/")
+BUFFER_API_URL="https://api.buffer.com"
+BUFFER_UPLOAD_URL="https://uploads.buffer.com/uploads"
 
-try:
-    oauth_code=st.query_params.get("code")
-    oauth_state=st.query_params.get("state")
-    oauth_error=st.query_params.get("error")
-    if oauth_error:
-        st.session_state["nova_oauth_error"]=str(oauth_error)
-        st.query_params.clear()
-    elif oauth_code:
-        expected=st.session_state.get("nova_oauth_state")
-        if not expected or oauth_state!=expected:
-            st.session_state["nova_oauth_error"]="OAuth state mismatch. Tap Connect with Postiz again."
-        elif not POSTIZ_CLIENT_ID or not POSTIZ_CLIENT_SECRET:
-            st.session_state["nova_oauth_error"]="Postiz OAuth app credentials are missing in Streamlit Secrets."
-        else:
-            token_response=requests.post("https://api.postiz.com/oauth/token",json={
-                "grant_type":"authorization_code","code":oauth_code,
-                "client_id":POSTIZ_CLIENT_ID,"client_secret":POSTIZ_CLIENT_SECRET
-            },timeout=30)
-            token_response.raise_for_status()
-            access_token=token_response.json().get("access_token")
-            if not access_token: raise RuntimeError("Postiz did not return an access token.")
-            st.session_state["nova_postiz_token"]=access_token
-            st.session_state["nova_oauth_error"]=""
-        st.session_state.pop("nova_oauth_state",None)
-        st.query_params.clear()
-except Exception as oauth_exception:
-    st.session_state["nova_oauth_error"]="Postiz sign-in failed: "+str(oauth_exception)[:500]
-    try: st.query_params.clear()
-    except Exception: pass
+def buffer_graphql(token, query):
+    response=requests.post(BUFFER_API_URL,headers={"Authorization":"Bearer "+token,"Content-Type":"application/json"},json={"query":query},timeout=60)
+    response.raise_for_status()
+    payload=response.json()
+    if payload.get("errors"):
+        raise RuntimeError("; ".join(str(x.get("message","Buffer API error")) for x in payload["errors"]))
+    return payload.get("data",{})
+
+def buffer_upload_video(token, organization_id, path):
+    size=Path(path).stat().st_size
+    if size>100*1024*1024:
+        raise RuntimeError("Buffer ke simple upload ki 100 MB limit hai. Is clip ko compress karke dobara try karein.")
+    import base64
+    filename=Path(path).name
+    metadata="filename "+base64.b64encode(filename.encode()).decode()+",organizationId "+base64.b64encode(organization_id.encode()).decode()
+    with open(path,"rb") as video:
+        response=requests.post(BUFFER_UPLOAD_URL,headers={"Authorization":"Bearer "+token,"Tus-Resumable":"1.0.0","Content-Type":"application/offset+octet-stream","Upload-Length":str(size),"Upload-Metadata":metadata},data=video,timeout=240)
+    response.raise_for_status()
+    asset=response.json()
+    if not asset.get("id") or asset.get("status")!="ready":
+        raise RuntimeError("Buffer video upload abhi ready nahi hua: "+str(asset)[:350])
+    return asset
 
 st.subheader("01  ·  VIDEO SOURCE")
 source=st.radio("Choose source",["Upload from phone","YouTube URL","Direct video URL"],horizontal=True)
@@ -323,97 +315,105 @@ if clips:
             st.write(transcript[:700])
 
 st.subheader("03  ·  SOCIAL PUBLISHING")
-st.markdown("Connect your Postiz workspace once. Add your social profiles inside Postiz; NOVA will detect connected accounts.")
-if not POSTIZ_CLIENT_ID or not POSTIZ_CLIENT_SECRET:
-    st.warning("One-time app-owner setup required: create a Postiz OAuth app and add its Client ID and Client Secret to Streamlit Secrets. You will not paste an API key or social passwords into NOVA.")
-    st.markdown("Postiz → Settings → Developers → Apps → Create OAuth App. Redirect URL: "+POSTIZ_REDIRECT_URI)
-else:
-    if not st.session_state.get("nova_postiz_token"):
-        if st.button("🔐 Connect Postiz account",type="primary",use_container_width=True):
-            state=secrets.token_urlsafe(24)
-            st.session_state["nova_oauth_state"]=state
-            from urllib.parse import urlencode
-            auth_url="https://platform.postiz.com/oauth/authorize?"+urlencode({
-                "client_id":POSTIZ_CLIENT_ID,"response_type":"code","state":state,
-                "redirect_uri":POSTIZ_REDIRECT_URI
-            })
-            st.link_button("Continue to Postiz sign-in",auth_url,use_container_width=True)
-        st.caption("Tap Connect, then Continue to Postiz sign-in and approve access.")
-    else:
-        st.success("Postiz account connected through OAuth.")
-        if st.button("Disconnect Postiz from this session"):
-            st.session_state.pop("nova_postiz_token",None)
-            st.session_state.pop("nova_integrations",None)
+st.markdown("**Free publishing with Buffer** — TikTok, Instagram aur X ko Buffer mein connect karein, phir NOVA se clips schedule karein.")
+st.caption("Buffer Free: maximum 3 social channels aur har channel par ek waqt mein 10 scheduled posts. Published post ke baad queue slot dobara khali ho jata hai.")
+buffer_token=st.text_input("Buffer API key",type="password",value=st.session_state.get("nova_buffer_token",""),help="Apni key Buffer Settings → API se banayein. Key sirf NOVA session mein rahegi; chat mein share na karein.")
+if st.button("🔐 Connect Buffer & detect accounts",type="primary",use_container_width=True,disabled=not buffer_token.strip()):
+    try:
+        account_data=buffer_graphql(buffer_token.strip(),"query { account { organizations { id name } } }")
+        organizations=(account_data.get("account") or {}).get("organizations") or []
+        if not organizations: raise RuntimeError("Buffer account mein organization nahi mili.")
+        org=organizations[0]
+        channel_data=buffer_graphql(buffer_token.strip(),f'query {{ channels(input: {{ organizationId: "{org["id"]}" }}) {{ id name service type hasActiveMemberDevice }} }}')
+        channels=channel_data.get("channels") or []
+        st.session_state["nova_buffer_token"]=buffer_token.strip()
+        st.session_state["nova_buffer_org"]=org
+        st.session_state["nova_buffer_channels"]=channels
+        st.success(f"Buffer connected: {len(channels)} channel(s) found.")
+    except Exception as e:
+        st.error("Buffer connection failed: "+str(e)[:500])
+token=st.session_state.get("nova_buffer_token","")
+channels=st.session_state.get("nova_buffer_channels",[])
+org=st.session_state.get("nova_buffer_org",{})
+if token and channels:
+    if st.button("🔄 Refresh Buffer accounts"):
+        try:
+            account_data=buffer_graphql(token,"query { account { organizations { id name } } }")
+            organizations=(account_data.get("account") or {}).get("organizations") or []
+            org=organizations[0]
+            channel_data=buffer_graphql(token,f'query {{ channels(input: {{ organizationId: "{org["id"]}" }}) {{ id name service type hasActiveMemberDevice }} }}')
+            st.session_state["nova_buffer_org"]=org
+            st.session_state["nova_buffer_channels"]=channel_data.get("channels") or []
             st.rerun()
-        if st.session_state.get("nova_oauth_error"):
-            st.error(st.session_state["nova_oauth_error"])
-        if st.button("🔄 Detect my social accounts",use_container_width=True):
+        except Exception as e: st.error("Refresh failed: "+str(e)[:400])
+    def buffer_platform(ch):
+        service=str(ch.get("service","")).lower()
+        if service in ("twitter","x"): return "X"
+        if service=="instagram": return "Instagram"
+        if service in ("tiktok","tik_tok"): return "TikTok"
+        return service.title()
+    wanted=[c for c in channels if buffer_platform(c) in ("TikTok","Instagram","X")]
+    choices={f'{buffer_platform(c)} — {c.get("name") or c["id"]}':c for c in wanted}
+    if not choices:
+        st.warning("Buffer mein TikTok, Instagram ya X channel abhi connect nahi. Buffer dashboard mein accounts connect karke refresh karein.")
+    else:
+        selected=st.multiselect("Select publishing accounts",list(choices.keys()),default=list(choices.keys()))
+        caption=st.text_area("Caption", "Best moments 🔥 #viral #reels #shorts")
+        target_timezone=st.selectbox("Audience timezone",["Europe/London","America/New_York","America/Toronto","America/Vancouver"],index=1)
+        custom_hashtags=st.text_input("Extra hashtags",placeholder="#viral #funny #movieclips")
+        st.caption("Instagram personal profiles ko Buffer reminder bhej sakta hai; Business/Creator profiles aur TikTok par automatic publishing account permissions par depend karti hai.")
+        if st.button("📅 Schedule clips in Buffer",type="primary",disabled=(not selected or not clips),use_container_width=True):
             try:
-                response=requests.get(postiz_url+"/integrations",headers={"Authorization":st.session_state["nova_postiz_token"]},timeout=30)
-                response.raise_for_status()
-                data=response.json()
-                if isinstance(data,dict): data=data.get("integrations",data.get("data",[]))
-                st.session_state["nova_integrations"]=data
-                st.success(f"{len(data)} connected account(s) detected.")
+                chosen=[choices[x] for x in selected]
+                local_now=datetime.now(ZoneInfo(target_timezone))
+                slots=[(9,0),(10,30),(12,0),(13,30),(15,0),(16,30),(18,0),(19,30),(20,30),(21,30)]
+                next_slots=[]; day=local_now.date()
+                while len(next_slots)<len(clips):
+                    for hour,minute in slots:
+                        candidate=datetime(day.year,day.month,day.day,hour,minute,tzinfo=ZoneInfo(target_timezone))
+                        if candidate>local_now:
+                            next_slots.append(candidate)
+                            if len(next_slots)>=len(clips): break
+                    day+=timedelta(days=1)
+                progress=st.progress(0); total=len(clips)*len(chosen); done=0
+                for i,(path,clip_start,clip_end,transcript) in enumerate(clips):
+                    asset=buffer_upload_video(token,org["id"],path)
+                    for channel in chosen:
+                        service=str(channel.get("service","")).lower()
+                        is_ig_personal=service=="instagram" and str(channel.get("type","")).lower()=="profile"
+                        scheduling="notification" if is_ig_personal else "automatic"
+                        title,tags=generate_metadata(transcript)
+                        extra_tags=" ".join(re.findall(r"#[A-Za-z0-9_]+",custom_hashtags))
+                        post_text=(title+"\n\n"+caption+"\n\n"+" ".join(tags)+" "+extra_tags).strip()
+                        due=next_slots[i].astimezone(timezone.utc).isoformat(timespec="milliseconds").replace("+00:00","Z")
+                        mutation=f'''mutation CreateNOVAClip {{
+                          createPost(input: {{
+                            text: {__import__("json").dumps(post_text[:2000])}
+                            channelId: "{channel["id"]}"
+                            schedulingType: {scheduling}
+                            mode: customScheduled
+                            dueAt: "{due}"
+                            assets: [{{ video: {{ id: "{asset["id"]}" }} }}]
+                          }}) {{
+                            ... on PostActionSuccess {{ post {{ id dueAt }} }}
+                            ... on MutationError {{ message }}
+                          }}
+                        }}'''
+                        result=buffer_graphql(token,mutation).get("createPost") or {}
+                        if result.get("message"): raise RuntimeError(result["message"])
+                        if not result.get("post"): raise RuntimeError("Buffer ne scheduled post confirmation return nahi ki.")
+                        done+=1; progress.progress(done/total)
+                st.success(f"{done} post(s) Buffer queue mein schedule ho gaye. App band hone ke baad bhi Buffer scheduled time par publish karega (agar platform automatic publishing allow karta ho).")
             except Exception as e:
-                st.error("Account detection failed: "+str(e))
-        integrations=st.session_state.get("nova_integrations",[])
-        if integrations:
-            def provider(item):
-                raw=str(item.get("identifier") or item.get("provider") or item.get("name") or "").lower()
-                if "instagram" in raw: return "Instagram"
-                if "tiktok" in raw: return "TikTok"
-                if raw in ("x","twitter") or "twitter" in raw: return "X (Twitter)"
-                return str(item.get("name") or item.get("identifier") or "Other")
-            choices={}
-            for item in integrations:
-                label=f"{provider(item)} — {item.get('name') or item.get('username') or item.get('identifier') or item.get('id')}"
-                choices[label]=item
-            selected=st.multiselect("Select accounts for publishing",list(choices.keys()))
-            caption=st.text_area("Caption and hashtags","Best moments 🔥 #viral #reels #shorts")
-            target_timezone=st.selectbox("Target audience timezone",["Europe/London","America/New_York","America/Toronto","America/Vancouver"],index=1,help="Choose the main UK, USA or Canada audience timezone.")
-            custom_hashtags=st.text_input("Add your own hashtags to ALL clips",placeholder="#viral #funny #movieclips")
-            st.caption("NOVA suggests titles and hashtags from each English transcript. Add shared hashtags above.")
-            if st.button("📅 Schedule clips to selected accounts",type="primary",disabled=(not selected or not clips),use_container_width=True):
-                try:
-                    chosen=[choices[x] for x in selected]
-                    local_now=datetime.now(ZoneInfo(target_timezone))
-                    slots=[(9,0),(10,30),(12,0),(13,30),(15,0),(16,30),(18,0),(19,30),(20,30),(21,30)]
-                    next_slots=[]
-                    day=local_now.date()
-                    while len(next_slots)<len(clips):
-                        for hour,minute in slots:
-                            candidate=datetime(day.year,day.month,day.day,hour,minute,tzinfo=ZoneInfo(target_timezone))
-                            if candidate>local_now:
-                                next_slots.append(candidate)
-                                if len(next_slots)>=len(clips): break
-                        day=day+timedelta(days=1)
-                    progress=st.progress(0)
-                    total=len(clips)*len(chosen); done=0
-                    token=st.session_state["nova_postiz_token"]
-                    for i,(path,clip_start,clip_end,transcript) in enumerate(clips):
-                        with open(path,"rb") as file:
-                            up=requests.post(postiz_url+"/upload",headers={"Authorization":token},files={"file":(Path(path).name,file,"video/mp4")},timeout=180)
-                        up.raise_for_status()
-                        media=up.json()
-                        if isinstance(media,list): media=media[0]
-                        if not media.get("path") or not media.get("id"):
-                            raise RuntimeError("Postiz upload response missing media id/path: "+str(media)[:400])
-                        for account in chosen:
-                            raw=str(account.get("identifier") or account.get("provider") or account.get("name") or "").lower()
-                            platform="tiktok" if "tiktok" in raw else "instagram" if "instagram" in raw else "x" if "twitter" in raw or raw=="x" else raw
-                            title,tags=generate_metadata(transcript)
-                            extra_tags=" ".join(re.findall(r"#[A-Za-z0-9_]+",custom_hashtags))
-                            post_text=title+"\n\n"+caption+"\n\n"+" ".join(tags)+" "+extra_tags
-                            payload={"type":"schedule","date":next_slots[i].astimezone(timezone.utc).isoformat(),"shortLink":False,"tags":[],"posts":[{"integration":{"id":account["id"]},"value":[{"content":post_text[:2000],"image":[{"id":media["id"],"path":media["path"]}]}],"settings":{"__type":platform}}]}
-                            posted=requests.post(postiz_url+"/posts",headers={"Authorization":token,"Content-Type":"application/json"},json=payload,timeout=60)
-                            posted.raise_for_status()
-                            done+=1; progress.progress(done/total)
-                    st.success(f"{done} schedule requests sent. Check the Postiz calendar for final publishing status.")
-                except Exception as e:
-                    st.error("Scheduling stopped: "+str(e))
-        else:
-            st.info("No social profiles detected yet. Open Postiz, add TikTok, Instagram and X accounts, then return and tap Detect my social accounts.")
+                st.error("Scheduling ruk gayi: "+str(e)[:600])
+    if st.button("Disconnect Buffer from this session"):
+        for key in ("nova_buffer_token","nova_buffer_org","nova_buffer_channels"):
+            st.session_state.pop(key,None)
+        st.rerun()
+elif token:
+    st.info("Buffer key saved for this session. Tap Connect Buffer & detect accounts to load channels.")
+else:
+    st.info("Pehle Buffer par free account banayein aur API key create karein. API key ko NOVA ke is box mein paste karein. Required permissions: channels:read, posts:write, assets:write.")
 
 show_history()
 
