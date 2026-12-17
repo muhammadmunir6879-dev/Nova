@@ -69,7 +69,7 @@ def make_clips(src):
         text=" ".join(x["text"] for x in segs if x["end"]>start and x["start"]<end)
         wc=len(text.split())
         if wc<12: continue
-        score=wc/max(1,end-start)*10+sum(bool(re.search(r"\\b"+re.escape(k)+r"\\b",text.lower())) for k in keywords)*.8
+        score=wc/max(1,end-start)*10+sum(bool(re.search(r"\b"+re.escape(k)+r"\b",text.lower())) for k in keywords)*.8
         candidates.append((score,start,end,text))
     candidates.sort(reverse=True)
     chosen=[]
