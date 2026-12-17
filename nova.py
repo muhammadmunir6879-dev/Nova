@@ -1,5 +1,5 @@
 import streamlit as st
-import subprocess, tempfile, re, requests, zipfile, os, stat, sys, time
+import subprocess, tempfile, re, requests, zipfile, os, stat, sys, time, secrets
 from pathlib import Path
 from datetime import datetime, timedelta, timezone
 from faster_whisper import WhisperModel
@@ -25,15 +25,52 @@ with st.sidebar:
     burn_subtitles=st.toggle("Burn subtitles",True)
     st.divider()
     st.subheader("📲 Social accounts")
-    postiz_key=st.text_input("Postiz API key",type="password",help="Paste your key here. Never share it in chat.")
-    postiz_url=st.text_input("Postiz API URL","https://api.postiz.com/public/v1")
+    st.caption("Connect with Postiz OAuth. No personal API key is entered in NOVA.")
+    postiz_url="https://api.postiz.com/public/v1"
+
+POSTIZ_CLIENT_ID=st.secrets.get("POSTIZ_CLIENT_ID","")
+POSTIZ_CLIENT_SECRET=st.secrets.get("POSTIZ_CLIENT_SECRET","")
+POSTIZ_REDIRECT_URI=st.secrets.get("POSTIZ_REDIRECT_URI","https://czpesdekx.streamlit.app/")
+
+try:
+    oauth_code=st.query_params.get("code")
+    oauth_state=st.query_params.get("state")
+    oauth_error=st.query_params.get("error")
+    if oauth_error:
+        st.session_state["nova_oauth_error"]=str(oauth_error)
+        st.query_params.clear()
+    elif oauth_code:
+        expected=st.session_state.get("nova_oauth_state")
+        if not expected or oauth_state!=expected:
+            st.session_state["nova_oauth_error"]="OAuth state mismatch. Tap Connect with Postiz again."
+        elif not POSTIZ_CLIENT_ID or not POSTIZ_CLIENT_SECRET:
+            st.session_state["nova_oauth_error"]="Postiz OAuth app credentials are missing in Streamlit Secrets."
+        else:
+            token_response=requests.post("https://api.postiz.com/oauth/token",json={
+                "grant_type":"authorization_code","code":oauth_code,
+                "client_id":POSTIZ_CLIENT_ID,"client_secret":POSTIZ_CLIENT_SECRET
+            },timeout=30)
+            token_response.raise_for_status()
+            access_token=token_response.json().get("access_token")
+            if not access_token: raise RuntimeError("Postiz did not return an access token.")
+            st.session_state["nova_postiz_token"]=access_token
+            st.session_state["nova_oauth_error"]=""
+        st.session_state.pop("nova_oauth_state",None)
+        st.query_params.clear()
+except Exception as oauth_exception:
+    st.session_state["nova_oauth_error"]="Postiz sign-in failed: "+str(oauth_exception)[:500]
+    try: st.query_params.clear()
+    except Exception: pass
 
 st.subheader("1. Video source")
-source=st.radio("Choose source",["Upload from phone","YouTube URL"],horizontal=True)
+source=st.radio("Choose source",["Upload from phone","YouTube URL","Direct video URL"],horizontal=True)
 uploaded=st.file_uploader("Select a video from your phone",type=["mp4","mov","mkv","webm"]) if source=="Upload from phone" else None
 youtube_url=st.text_input("Paste YouTube URL") if source=="YouTube URL" else ""
+direct_video_url=st.text_input("Paste a direct MP4/MOV video file URL") if source=="Direct video URL" else ""
 if source=="YouTube URL":
-    st.caption("Only download videos you own or have permission to reuse. Some YouTube links may block cloud-server downloads (HTTP 403); phone upload is the reliable fallback.")
+    st.caption("Only use videos you own or have permission to reuse. YouTube may block cloud-hosted downloads with bot checks or HTTP 403; download your own video through YouTube Studio and upload it here if blocked.")
+if source=="Direct video URL":
+    st.caption("Use a direct downloadable video-file URL, not a normal webpage link.")
 
 def run_cmd(args,timeout=900):
     p=subprocess.run(args,capture_output=True,text=True,timeout=timeout)
@@ -68,6 +105,21 @@ def get_source():
     if uploaded is not None:
         src.write_bytes(uploaded.getbuffer())
         return src
+    if source=="Direct video URL":
+        if not direct_video_url.strip(): raise RuntimeError("Paste a direct video file URL.")
+        try:
+            with requests.get(direct_video_url.strip(),stream=True,timeout=(20,120),headers={"User-Agent":"NOVA-AI/1.0"}) as response:
+                response.raise_for_status()
+                if "text/html" in response.headers.get("Content-Type","").lower():
+                    raise RuntimeError("This is a webpage link, not a direct video file URL.")
+                with open(src,"wb") as output:
+                    for chunk in response.iter_content(1024*1024):
+                        if chunk: output.write(chunk)
+            if src.stat().st_size<10000: raise RuntimeError("Downloaded file is empty or too small.")
+            return src
+        except Exception as e:
+            src.unlink(missing_ok=True)
+            raise RuntimeError("Direct video download failed: "+str(e))
     if not youtube_url.strip():
         raise RuntimeError("Please upload a video or paste a YouTube URL.")
     deno=ensure_deno()
@@ -166,65 +218,82 @@ if clips:
 
     st.divider()
     st.subheader("3. Connect TikTok, Instagram and X (Twitter)")
-    st.markdown("NOVA uses Postiz to connect accounts securely. Connect each social profile inside Postiz, then load them here.")
-    st.link_button("Open Postiz to connect accounts", "https://platform.postiz.com/settings",use_container_width=True)
-    if st.button("🔄 Load connected accounts",use_container_width=True):
-        try:
-            if not postiz_key:
-                st.error("Add your Postiz API key in the sidebar first.")
-            else:
-                response=requests.get(postiz_url.rstrip("/")+"/integrations",headers={"Authorization":postiz_key},timeout=30)
+st.markdown("Connect your Postiz workspace once. Add your social profiles inside Postiz; NOVA will detect connected accounts.")
+if not POSTIZ_CLIENT_ID or not POSTIZ_CLIENT_SECRET:
+    st.warning("One-time app-owner setup required: create a Postiz OAuth app and add its Client ID and Client Secret to Streamlit Secrets. You will not paste an API key or social passwords into NOVA.")
+    st.markdown("Postiz → Settings → Developers → Apps → Create OAuth App. Redirect URL: "+POSTIZ_REDIRECT_URI)
+else:
+    if not st.session_state.get("nova_postiz_token"):
+        if st.button("🔐 Connect Postiz account",type="primary",use_container_width=True):
+            state=secrets.token_urlsafe(24)
+            st.session_state["nova_oauth_state"]=state
+            from urllib.parse import urlencode
+            auth_url="https://platform.postiz.com/oauth/authorize?"+urlencode({
+                "client_id":POSTIZ_CLIENT_ID,"response_type":"code","state":state
+            })
+            st.link_button("Continue to Postiz sign-in",auth_url,use_container_width=True)
+        st.caption("Tap Connect, then Continue to Postiz sign-in and approve access.")
+    else:
+        st.success("Postiz account connected through OAuth.")
+        if st.button("Disconnect Postiz from this session"):
+            st.session_state.pop("nova_postiz_token",None)
+            st.session_state.pop("nova_integrations",None)
+            st.rerun()
+        if st.session_state.get("nova_oauth_error"):
+            st.error(st.session_state["nova_oauth_error"])
+        if st.button("🔄 Detect my social accounts",use_container_width=True):
+            try:
+                response=requests.get(postiz_url+"/integrations",headers={"Authorization":st.session_state["nova_postiz_token"]},timeout=30)
                 response.raise_for_status()
                 data=response.json()
                 if isinstance(data,dict): data=data.get("integrations",data.get("data",[]))
                 st.session_state["nova_integrations"]=data
-                st.success(f"{len(data)} connected account(s) found.")
-        except Exception as e:
-            st.error("Could not load Postiz accounts: "+str(e))
-
-    integrations=st.session_state.get("nova_integrations",[])
-    if integrations:
-        def provider(item):
-            raw=str(item.get("identifier") or item.get("provider") or item.get("name") or "").lower()
-            if "instagram" in raw: return "Instagram"
-            if "tiktok" in raw: return "TikTok"
-            if raw in ("x","twitter") or "twitter" in raw: return "X (Twitter)"
-            return str(item.get("name") or item.get("identifier") or "Other")
-        choices={}
-        for item in integrations:
-            label=f"{provider(item)} — {item.get('name') or item.get('username') or item.get('identifier') or item.get('id')}"
-            choices[label]=item
-        selected=st.multiselect("Select accounts for publishing",list(choices.keys()))
-        st.session_state["nova_selected_accounts"]=[choices[x] for x in selected]
-        caption=st.text_area("Caption and hashtags","Best moments 🔥 #viral #reels #shorts")
-        gap=st.selectbox("Schedule gap between clips",["2 hours","4 hours","6 hours","12 hours","24 hours"],index=1)
-        if st.button("📅 Schedule clips to selected accounts",type="primary",disabled=not selected,use_container_width=True):
-            try:
-                if not postiz_key: raise RuntimeError("Postiz API key missing.")
-                chosen=st.session_state["nova_selected_accounts"]
-                base=datetime.now(timezone.utc)+timedelta(minutes=20)
-                gap_hours=int(gap.split()[0])
-                progress=st.progress(0)
-                total=len(clips)*len(chosen); done=0
-                for i,(path,start,end,transcript) in enumerate(clips):
-                    with open(path,"rb") as file:
-                        up=requests.post(postiz_url.rstrip("/")+"/upload",headers={"Authorization":postiz_key},files={"file":(Path(path).name,file,"video/mp4")},timeout=180)
-                    up.raise_for_status()
-                    media=up.json()
-                    if isinstance(media,list): media=media[0]
-                    if not media.get("path") or not media.get("id"): raise RuntimeError("Postiz upload did not return media id/path: "+str(media)[:500])
-                    for account in chosen:
-                        raw=str(account.get("identifier") or account.get("provider") or account.get("name") or "").lower()
-                        platform="tiktok" if "tiktok" in raw else "instagram" if "instagram" in raw else "x" if "twitter" in raw or raw=="x" else raw
-                        payload={"type":"schedule","date":(base+timedelta(hours=gap_hours*i)).isoformat(),"shortLink":False,"tags":[],"posts":[{"integration":{"id":account["id"]},"value":[{"content":caption+"\n\n"+transcript[:180],"image":[{"id":media["id"],"path":media["path"]}]}],"settings":{"__type":platform}}]}
-                        posted=requests.post(postiz_url.rstrip("/")+"/posts",headers={"Authorization":postiz_key,"Content-Type":"application/json"},json=payload,timeout=60)
-                        posted.raise_for_status()
-                        done+=1; progress.progress(done/total)
-                st.success(f"{done} scheduling requests sent. Check the Postiz calendar and each platform's publishing status.")
+                st.success(f"{len(data)} connected account(s) detected.")
             except Exception as e:
-                st.error("Scheduling stopped: "+str(e))
-    else:
-        st.info("No accounts loaded yet. Connect TikTok, Instagram and X in Postiz, then tap Load connected accounts.")
+                st.error("Account detection failed: "+str(e))
+        integrations=st.session_state.get("nova_integrations",[])
+        if integrations:
+            def provider(item):
+                raw=str(item.get("identifier") or item.get("provider") or item.get("name") or "").lower()
+                if "instagram" in raw: return "Instagram"
+                if "tiktok" in raw: return "TikTok"
+                if raw in ("x","twitter") or "twitter" in raw: return "X (Twitter)"
+                return str(item.get("name") or item.get("identifier") or "Other")
+            choices={}
+            for item in integrations:
+                label=f"{provider(item)} — {item.get('name') or item.get('username') or item.get('identifier') or item.get('id')}"
+                choices[label]=item
+            selected=st.multiselect("Select accounts for publishing",list(choices.keys()))
+            caption=st.text_area("Caption and hashtags","Best moments 🔥 #viral #reels #shorts")
+            gap=st.selectbox("Schedule gap between clips",["2 hours","4 hours","6 hours","12 hours","24 hours"],index=1)
+            if st.button("📅 Schedule clips to selected accounts",type="primary",disabled=not selected,use_container_width=True):
+                try:
+                    chosen=[choices[x] for x in selected]
+                    base=datetime.now(timezone.utc)+timedelta(minutes=20)
+                    gap_hours=int(gap.split()[0])
+                    progress=st.progress(0)
+                    total=len(clips)*len(chosen); done=0
+                    token=st.session_state["nova_postiz_token"]
+                    for i,(path,clip_start,clip_end,transcript) in enumerate(clips):
+                        with open(path,"rb") as file:
+                            up=requests.post(postiz_url+"/upload",headers={"Authorization":token},files={"file":(Path(path).name,file,"video/mp4")},timeout=180)
+                        up.raise_for_status()
+                        media=up.json()
+                        if isinstance(media,list): media=media[0]
+                        if not media.get("path") or not media.get("id"):
+                            raise RuntimeError("Postiz upload response missing media id/path: "+str(media)[:400])
+                        for account in chosen:
+                            raw=str(account.get("identifier") or account.get("provider") or account.get("name") or "").lower()
+                            platform="tiktok" if "tiktok" in raw else "instagram" if "instagram" in raw else "x" if "twitter" in raw or raw=="x" else raw
+                            payload={"type":"schedule","date":(base+timedelta(hours=gap_hours*i)).isoformat(),"shortLink":False,"tags":[],"posts":[{"integration":{"id":account["id"]},"value":[{"content":caption+"\n\n"+transcript[:180],"media":[{"id":media["id"],"path":media["path"]}]}],"settings":{"__type":platform}}]}
+                            posted=requests.post(postiz_url+"/posts",headers={"Authorization":token,"Content-Type":"application/json"},json=payload,timeout=60)
+                            posted.raise_for_status()
+                            done+=1; progress.progress(done/total)
+                    st.success(f"{done} schedule requests sent. Check the Postiz calendar for final publishing status.")
+                except Exception as e:
+                    st.error("Scheduling stopped: "+str(e))
+        else:
+            st.info("No social profiles detected yet. Open Postiz, add TikTok, Instagram and X accounts, then return and tap Detect my social accounts.")
 
 st.divider()
 st.caption("Important: viral selection is an estimate, not a guarantee. Some YouTube links return HTTP 403 from cloud hosting even after runtime setup; upload the video from your phone in that case. Platform posting permissions and formats depend on your connected account.")
