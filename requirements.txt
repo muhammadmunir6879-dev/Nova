@@ -1,4 +1,4 @@
 streamlit>=1.41,<2
-yt-dlp[default]>=2025.1.15
+yt-dlp[default]>=2026.1.31
 faster-whisper>=1.1.0
 requests>=2.31
