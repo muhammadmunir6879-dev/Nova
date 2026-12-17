@@ -1,5 +1,5 @@
 import streamlit as st
-import subprocess, tempfile, re, requests, zipfile, os, stat, sys, time, secrets
+import subprocess, tempfile, re, requests, zipfile, os, stat, sys, time, secrets, sqlite3
 from pathlib import Path
 from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
@@ -17,6 +17,50 @@ WORK=Path(tempfile.gettempdir())/"nova_ai"
 WORK.mkdir(exist_ok=True)
 CACHE=Path.home()/".cache"/"nova"
 CACHE.mkdir(parents=True,exist_ok=True)
+# Local history survives Streamlit reruns; hosted-container resets may erase it.
+DATA_DIR=Path(os.environ.get("NOVA_DATA_DIR",str(Path.home()/".nova_data")))
+DATA_DIR.mkdir(parents=True,exist_ok=True)
+DB_PATH=DATA_DIR/"history.sqlite3"
+
+def db():
+    conn=sqlite3.connect(DB_PATH,timeout=30)
+    conn.row_factory=sqlite3.Row
+    conn.execute("""CREATE TABLE IF NOT EXISTS history(
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        created_at TEXT NOT NULL,
+        event TEXT NOT NULL,
+        status TEXT NOT NULL,
+        source TEXT,
+        filename TEXT,
+        details TEXT
+    )""")
+    conn.commit()
+    return conn
+
+def log_event(event,status,source="",filename="",details=""):
+    try:
+        with db() as conn:
+            conn.execute("INSERT INTO history(created_at,event,status,source,filename,details) VALUES(?,?,?,?,?,?)",
+                (datetime.now(timezone.utc).isoformat(),event,status,source,filename,str(details)[:2000]))
+    except Exception as exc:
+        st.warning("History save issue: "+str(exc)[:200])
+
+def show_history():
+    st.subheader("4. NOVA activity history")
+    try:
+        with db() as conn:
+            rows=conn.execute("SELECT * FROM history ORDER BY id DESC LIMIT 100").fetchall()
+        if not rows:
+            st.info("Abhi koi activity record nahi. Pehli video process karne ke baad history yahan dikhegi.")
+        else:
+            for row in rows:
+                when=row["created_at"].replace("T"," ")[:19]+" UTC"
+                with st.expander(f"{when} · {row['event']} · {row['status']}"):
+                    st.write("Source:",row["source"] or "—")
+                    st.write("File:",row["filename"] or "—")
+                    if row["details"]: st.caption(row["details"])
+    except Exception as exc:
+        st.error("History read failed: "+str(exc)[:300])
 
 with st.sidebar:
     st.header("⚙️ Clip settings")
@@ -217,22 +261,35 @@ def create_clips(src):
     return result
 
 if st.button("🚀 Generate clips",type="primary",use_container_width=True):
+    job_id=None
     try:
         if source=="Upload from phone" and uploaded is None:
             st.error("Choose a video from your phone first.")
         else:
+            filename=uploaded.name if uploaded is not None else (youtube_url.strip() if source=="YouTube URL" else direct_video_url.strip())
+            log_event("Video received","STARTED",source,filename,"Processing requested from NOVA dashboard.")
             with st.spinner("NOVA is loading video, transcribing speech and creating clips…"):
                 for f in WORK.glob("NOVA_clip_*"): f.unlink(missing_ok=True)
-                clips=create_clips(get_source())
+                src=get_source()
+                with db() as conn:
+                    cur=conn.execute("INSERT INTO history(created_at,event,status,source,filename,details) VALUES(?,?,?,?,?,?)",
+                        (datetime.now(timezone.utc).isoformat(),"Clip generation","PROCESSING",source,Path(src).name,f"Input size: {src.stat().st_size} bytes"))
+                    job_id=cur.lastrowid
+                clips=create_clips(src)
                 st.session_state["nova_clips"]=[(str(p),a,b,t) for p,a,b,t in clips]
+                with db() as conn:
+                    conn.execute("UPDATE history SET status='SUCCESS',details=? WHERE id=?",(f"{len(clips)} clips generated.",job_id))
+                log_event("Clip generation","SUCCESS",source,Path(src).name,f"{len(clips)} clips generated.")
             st.success(f"{len(clips)} clips created successfully.")
-    except subprocess.TimeoutExpired:
+    except subprocess.TimeoutExpired as e:
+        if job_id:
+            with db() as conn: conn.execute("UPDATE history SET status='FAILED',details=? WHERE id=?",(f"Timeout: {e}",job_id))
+        log_event("Clip generation","FAILED",source,"",f"Timeout: {e}")
         st.error("Video processing took too long on free hosting. Try a shorter video.")
-    except IndexError as e:
-        st.error("NOVA ka speech/video processor ek empty result par ruk gaya. Automatic fallback bhi try kiya. Sidebar mein Speech AI model 'tiny' select karke dobara try karo.")
-        with st.expander("Technical details for NOVA repair"):
-            st.code(repr(e))
     except Exception as e:
+        if job_id:
+            with db() as conn: conn.execute("UPDATE history SET status='FAILED',details=? WHERE id=?",(str(e)[:1500],job_id))
+        log_event("Clip generation","FAILED",source,"",str(e))
         st.error("NOVA processing failed safely: "+str(e)[:500])
         with st.expander("Technical details for NOVA repair"):
             st.exception(e)
@@ -344,6 +401,8 @@ else:
                     st.error("Scheduling stopped: "+str(e))
         else:
             st.info("No social profiles detected yet. Open Postiz, add TikTok, Instagram and X accounts, then return and tap Detect my social accounts.")
+
+show_history()
 
 st.divider()
 st.caption("Important: viral selection is an estimate, not a guarantee. Some YouTube links return HTTP 403 from cloud hosting even after runtime setup; upload the video from your phone in that case. Platform posting permissions and formats depend on your connected account.")
