@@ -232,12 +232,11 @@ if clips:
         with right:
             st.markdown(f"**Clip {i} · {int(start)}s–{int(end)}s**")
             title,tags=generate_metadata(transcript)
-            st.markdown(f"**AI title suggestion:** {title}")
-            st.caption("AI hashtag suggestions: "+" ".join(tags))
+            st.markdown(f"**Auto title suggestion:** {title}")
+            st.caption("Auto hashtag suggestions: "+" ".join(tags))
             st.write(transcript[:700])
 
-    st.divider()
-    st.subheader("3. Connect TikTok, Instagram and X (Twitter)")
+st.subheader("3. Connect TikTok, Instagram and X (Twitter)")
 st.markdown("Connect your Postiz workspace once. Add your social profiles inside Postiz; NOVA will detect connected accounts.")
 if not POSTIZ_CLIENT_ID or not POSTIZ_CLIENT_SECRET:
     st.warning("One-time app-owner setup required: create a Postiz OAuth app and add its Client ID and Client Secret to Streamlit Secrets. You will not paste an API key or social passwords into NOVA.")
