@@ -83,7 +83,6 @@ with st.sidebar:
     st.divider()
     st.subheader("📲 Social accounts")
     st.caption("Free publishing through your own Buffer account.")
-    postiz_url="https://api.postiz.com/public/v1"
 
 BUFFER_API_URL="https://api.buffer.com"
 BUFFER_UPLOAD_URL="https://uploads.buffer.com/uploads"
@@ -413,7 +412,7 @@ if token and channels:
 elif token:
     st.info("Buffer key saved for this session. Tap Connect Buffer & detect accounts to load channels.")
 else:
-    st.info("Pehle Buffer par free account banayein aur API key create karein. API key ko NOVA ke is box mein paste karein. Required permissions: channels:read, posts:write, assets:write.")
+    st.info("Pehle Buffer par free account banayein aur API key create karein. API key ko NOVA ke is box mein paste karein. Required permissions: account:read, posts:write, assets:write. Agar key mein assets:write missing ho to nayi key banayein.")
 
 show_history()
 
