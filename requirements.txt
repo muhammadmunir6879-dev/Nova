@@ -1,4 +1,5 @@
 streamlit>=1.41,<2
 yt-dlp[default]>=2026.1.31
-faster-whisper>=1.1.0
+faster-whisper==1.2.1
+av==18.1.1
 requests>=2.31
