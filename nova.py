@@ -233,7 +233,6 @@ def create_clips(src):
         segments=[{"start":float(x.start),"end":float(x.end),"text":x.text.strip()} for x in raw_segments if x.end>x.start and x.text.strip()]
     if not segments:
         raise RuntimeError("Speech recognition returned no usable segments. Try another video or choose the tiny speech model.")
-    if not segments: raise RuntimeError("No clear speech detected. Try a video with dialogue.")
     keywords=["why","how","secret","mistake","never","best","worst","truth","crazy","amazing","important","actually","imagine","wait","look","because","money","life"]
     ranked=[]
     step=max(8,clip_seconds//4)
@@ -243,7 +242,9 @@ def create_clips(src):
         count=len(text.split())
         if count<12: continue
         hits=sum(1 for word in keywords if re.search(r"\b"+re.escape(word)+r"\b",text.lower()))
-        hook_hits=sum(1 for word in ["wait","look","imagine","actually","secret","why","how","never","truth","crazy","shocking"] if re.search(r"\\b"+word+r"\\b",text.lower()))\n        punch=sum(1 for mark in ["?","!"] if mark in text)\n        score=count/max(1,end-start)*10+hits*1.1+hook_hits*.65+punch*.25+min(count,100)*.015
+        hook_hits=sum(1 for word in ["wait","look","imagine","actually","secret","why","how","never","truth","crazy","shocking"] if re.search(r"\b"+word+r"\b",text.lower()))
+        punch=sum(1 for mark in ["?","!"] if mark in text)
+        score=count/max(1,end-start)*10+hits*1.1+hook_hits*.65+punch*.25+min(count,100)*.015
         ranked.append((score,start,end,text))
     ranked.sort(reverse=True)
     selected=[]
