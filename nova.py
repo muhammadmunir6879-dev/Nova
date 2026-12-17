@@ -167,7 +167,16 @@ def create_clips(src):
     duration=float(run_cmd(["ffprobe","-v","error","-show_entries","format=duration","-of","default=noprint_wrappers=1:nokey=1",str(src)]).strip())
     if duration<15: raise RuntimeError("Video is too short; use at least 15 seconds.")
     model=WhisperModel(whisper_size,device="cpu",compute_type="int8")
-    segments=[{"start":float(x.start),"end":float(x.end),"text":x.text.strip()} for x in model.transcribe(str(src),vad_filter=True,beam_size=3)[0]]
+    try:
+        raw_segments, info = model.transcribe(str(src),vad_filter=True,beam_size=3)
+        segments=[{"start":float(x.start),"end":float(x.end),"text":x.text.strip()} for x in raw_segments if x.end>x.start and x.text.strip()]
+    except IndexError:
+        # Retry with the most compatible Whisper decoding path if a decoder edge case occurs.
+        model=WhisperModel("tiny",device="cpu",compute_type="int8")
+        raw_segments, info = model.transcribe(str(src),vad_filter=False,beam_size=1,condition_on_previous_text=False)
+        segments=[{"start":float(x.start),"end":float(x.end),"text":x.text.strip()} for x in raw_segments if x.end>x.start and x.text.strip()]
+    if not segments:
+        raise RuntimeError("Speech recognition returned no usable segments. Try another video or choose the tiny speech model.")
     if not segments: raise RuntimeError("No clear speech detected. Try a video with dialogue.")
     keywords=["why","how","secret","mistake","never","best","worst","truth","crazy","amazing","important","actually","imagine","wait","look","because","money","life"]
     ranked=[]
@@ -200,7 +209,8 @@ def create_clips(src):
                     lines.extend([str(idx),f"{timecode(a-start)} --> {timecode(b-start)}",seg["text"],""]); idx+=1
             srt=WORK/f"nova_{i:02}.srt"; srt.write_text("\n".join(lines),encoding="utf-8")
             escaped=str(srt).replace("\\","/").replace(":","\\:")
-            args[args.index(vf)+1]+=",subtitles='"+escaped+"':force_style='FontSize=16,Outline=2,Alignment=2,MarginV=110'"
+            vf_index=args.index("-vf")+1
+            args[vf_index]+=",subtitles='"+escaped+"':force_style='FontSize=16,Outline=2,Alignment=2,MarginV=110'"
         args += ["-c:v","libx264","-preset","veryfast","-crf","23","-c:a","aac","-b:a","128k","-movflags","+faststart",str(out)]
         run_cmd(args,timeout=900)
         result.append((out,start,end,transcript))
@@ -218,8 +228,14 @@ if st.button("🚀 Generate clips",type="primary",use_container_width=True):
             st.success(f"{len(clips)} clips created successfully.")
     except subprocess.TimeoutExpired:
         st.error("Video processing took too long on free hosting. Try a shorter video.")
+    except IndexError as e:
+        st.error("NOVA ka speech/video processor ek empty result par ruk gaya. Automatic fallback bhi try kiya. Sidebar mein Speech AI model 'tiny' select karke dobara try karo.")
+        with st.expander("Technical details for NOVA repair"):
+            st.code(repr(e))
     except Exception as e:
-        st.error(str(e))
+        st.error("NOVA processing failed safely: "+str(e)[:500])
+        with st.expander("Technical details for NOVA repair"):
+            st.exception(e)
 
 clips=st.session_state.get("nova_clips",[])
 if clips:
