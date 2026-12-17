@@ -4,6 +4,7 @@ from pathlib import Path
 from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 from faster_whisper import WhisperModel
+from streamlit_local_storage import LocalStorage
 
 st.set_page_config(page_title="NOVA AI Studio", page_icon="🚀", layout="wide")
 st.markdown("""<style>
@@ -86,6 +87,17 @@ with st.sidebar:
 
 BUFFER_API_URL="https://api.buffer.com"
 BUFFER_UPLOAD_URL="https://uploads.buffer.com/uploads"
+
+# Store the Buffer key in this browser so it survives page refreshes.
+# It is not written to the GitHub repository.
+try:
+    nova_local_storage=LocalStorage()
+    if "nova_buffer_token" not in st.session_state:
+        saved_buffer_key=nova_local_storage.getItem("nova_buffer_token",key="nova_buffer_token_load")
+        if isinstance(saved_buffer_key,str) and saved_buffer_key.strip():
+            st.session_state["nova_buffer_token"]=saved_buffer_key.strip()
+except Exception:
+    nova_local_storage=None
 
 def buffer_graphql(token, query):
     response=requests.post(BUFFER_API_URL,headers={"Authorization":"Bearer "+token,"Content-Type":"application/json"},json={"query":query},timeout=60)
@@ -311,12 +323,31 @@ if clips:
             title,tags=generate_metadata(transcript)
             st.markdown(f"**Auto title suggestion:** {title}")
             st.caption("Auto hashtag suggestions: "+" ".join(tags))
+            st.text_input("Edit hashtags for this clip",value=" ".join(tags),key=f"nova_clip_tags_{i}",help="Hashtags yahan add, remove ya edit karein. Example: #viral #funny #movieclips")
             st.write(transcript[:700])
 
 st.subheader("03  ·  SOCIAL PUBLISHING")
 st.markdown("**Free publishing with Buffer** — TikTok, Instagram aur X ko Buffer mein connect karein, phir NOVA se clips schedule karein.")
 st.caption("Buffer Free: maximum 3 social channels aur har channel par ek waqt mein 10 scheduled posts. Published post ke baad queue slot dobara khali ho jata hai.")
-buffer_token=st.text_input("Buffer API key",type="password",value=st.session_state.get("nova_buffer_token",""),help="Apni key Buffer Settings → API se banayein. Key sirf NOVA session mein rahegi; chat mein share na karein.")
+buffer_token=st.text_input("Buffer API key",type="password",value=st.session_state.get("nova_buffer_token",""),help="Key is device ke browser mein save ki ja sakti hai. Chat ya public jagah share na karein.")
+save_col,remove_col=st.columns(2)
+with save_col:
+    if st.button("💾 Save key on this device",use_container_width=True,disabled=not buffer_token.strip()):
+        try:
+            if nova_local_storage is None: raise RuntimeError("Browser storage load nahi hui. Page refresh karke dobara try karein.")
+            nova_local_storage.setItem("nova_buffer_token",buffer_token.strip())
+            st.session_state["nova_buffer_token"]=buffer_token.strip()
+            st.success("API key is browser mein save kar di gayi. Refresh ke baad bhi available honi chahiye.")
+        except Exception as e: st.error("Key save nahi hui: "+str(e)[:300])
+with remove_col:
+    if st.button("🗑️ Forget saved key",use_container_width=True):
+        try:
+            if nova_local_storage is not None: nova_local_storage.deleteItem("nova_buffer_token",key="nova_buffer_token_delete")
+            st.session_state.pop("nova_buffer_token",None)
+            st.session_state.pop("nova_buffer_org",None)
+            st.session_state.pop("nova_buffer_channels",None)
+            st.rerun()
+        except Exception as e: st.error("Saved key remove nahi hui: "+str(e)[:250])
 if st.button("🔐 Connect Buffer & detect accounts",type="primary",use_container_width=True,disabled=not buffer_token.strip()):
     try:
         account_data=buffer_graphql(buffer_token.strip(),"query { account { organizations { id name } } }")
@@ -326,6 +357,8 @@ if st.button("🔐 Connect Buffer & detect accounts",type="primary",use_containe
         channel_data=buffer_graphql(buffer_token.strip(),f'query {{ channels(input: {{ organizationId: "{org["id"]}" }}) {{ id name service type hasActiveMemberDevice }} }}')
         channels=channel_data.get("channels") or []
         st.session_state["nova_buffer_token"]=buffer_token.strip()
+        if nova_local_storage is not None:
+            nova_local_storage.setItem("nova_buffer_token",buffer_token.strip())
         st.session_state["nova_buffer_org"]=org
         st.session_state["nova_buffer_channels"]=channels
         st.success(f"Buffer connected: {len(channels)} channel(s) found.")
@@ -382,8 +415,9 @@ if token and channels:
                         is_ig_personal=service=="instagram" and str(channel.get("type","")).lower()=="profile"
                         scheduling="notification" if is_ig_personal else "automatic"
                         title,tags=generate_metadata(transcript)
-                        extra_tags=" ".join(re.findall(r"#[A-Za-z0-9_]+",custom_hashtags))
-                        post_text=(title+"\n\n"+caption+"\n\n"+" ".join(tags)+" "+extra_tags).strip()
+                        edited_tags=st.session_state.get(f"nova_clip_tags_{i+1}"," ".join(tags))
+                        extra_tags=" ".join(re.findall(r"#[A-Za-z0-9_]+",edited_tags+" "+custom_hashtags))
+                        post_text=(title+"\n\n"+caption+"\n\n"+extra_tags).strip()
                         due=next_slots[i].astimezone(timezone.utc).isoformat(timespec="milliseconds").replace("+00:00","Z")
                         mutation=f'''mutation CreateNOVAClip {{
                           createPost(input: {{
