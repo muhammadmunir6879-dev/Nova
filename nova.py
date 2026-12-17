@@ -2,6 +2,7 @@ import streamlit as st
 import subprocess, tempfile, re, requests, zipfile, os, stat, sys, time, secrets
 from pathlib import Path
 from datetime import datetime, timedelta, timezone
+from zoneinfo import ZoneInfo
 from faster_whisper import WhisperModel
 
 st.set_page_config(page_title="NOVA AI Studio", page_icon="🚀", layout="wide")
@@ -19,7 +20,7 @@ CACHE.mkdir(parents=True,exist_ok=True)
 
 with st.sidebar:
     st.header("⚙️ Clip settings")
-    clip_count=st.slider("Clips to create",1,10,5)
+    clip_count=st.slider("Clips to create (daily target per account)",1,10,10)
     clip_seconds=st.select_slider("Clip duration",options=[30,40,45,50,60],value=45)
     whisper_size=st.selectbox("Speech AI model",["tiny","base","small"])
     burn_subtitles=st.toggle("Burn subtitles",True)
@@ -146,6 +147,22 @@ def timecode(t):
     ms=int((t-int(t))*1000); h=int(t//3600); m=int(t%3600//60); s=int(t%60)
     return f"{h:02}:{m:02}:{s:02},{ms:03}"
 
+def generate_metadata(transcript):
+    clean=re.sub(r"\s+"," ",transcript).strip()
+    first=re.split(r"(?<=[.!?])\s+",clean)[0] if clean else "Best moments"
+    title=" ".join(first.split()[:10]).strip(" .!?") or "Best moments"
+    words=re.findall(r"[A-Za-z]{4,}",clean.lower())
+    stop={"this","that","with","from","have","what","when","were","they","them","then","your","about","there","their","would","could","should","because","really","just","like","know","think"}
+    counts={}
+    for word in words:
+        if word not in stop: counts[word]=counts.get(word,0)+1
+    tags=["#shorts","#viral"]
+    for word,count in sorted(counts.items(),key=lambda x:(-x[1],x[0])):
+        tag="#"+word
+        if tag not in tags: tags.append(tag)
+        if len(tags)>=5: break
+    return title,tags
+
 def create_clips(src):
     duration=float(run_cmd(["ffprobe","-v","error","-show_entries","format=duration","-of","default=noprint_wrappers=1:nokey=1",str(src)]).strip())
     if duration<15: raise RuntimeError("Video is too short; use at least 15 seconds.")
@@ -214,6 +231,9 @@ if clips:
             st.download_button(f"⬇️ Download clip {i}",Path(path).read_bytes(),file_name=f"NOVA_clip_{i}.mp4",mime="video/mp4",use_container_width=True)
         with right:
             st.markdown(f"**Clip {i} · {int(start)}s–{int(end)}s**")
+            title,tags=generate_metadata(transcript)
+            st.markdown(f"**AI title suggestion:** {title}")
+            st.caption("AI hashtag suggestions: "+" ".join(tags))
             st.write(transcript[:700])
 
     st.divider()
@@ -266,12 +286,23 @@ else:
                 choices[label]=item
             selected=st.multiselect("Select accounts for publishing",list(choices.keys()))
             caption=st.text_area("Caption and hashtags","Best moments 🔥 #viral #reels #shorts")
-            gap=st.selectbox("Schedule gap between clips",["2 hours","4 hours","6 hours","12 hours","24 hours"],index=1)
-            if st.button("📅 Schedule clips to selected accounts",type="primary",disabled=not selected,use_container_width=True):
+            target_timezone=st.selectbox("Target audience timezone",["Europe/London","America/New_York","America/Toronto","America/Vancouver"],index=1,help="Choose the main UK, USA or Canada audience timezone.")
+            custom_hashtags=st.text_input("Add your own hashtags to ALL clips",placeholder="#viral #funny #movieclips")
+            st.caption("NOVA suggests titles and hashtags from each English transcript. Add shared hashtags above.")
+            if st.button("📅 Schedule clips to selected accounts",type="primary",disabled=(not selected or not clips),use_container_width=True):
                 try:
                     chosen=[choices[x] for x in selected]
-                    base=datetime.now(timezone.utc)+timedelta(minutes=20)
-                    gap_hours=int(gap.split()[0])
+                    local_now=datetime.now(ZoneInfo(target_timezone))
+                    slots=[(9,0),(10,30),(12,0),(13,30),(15,0),(16,30),(18,0),(19,30),(20,30),(21,30)]
+                    next_slots=[]
+                    day=local_now.date()
+                    while len(next_slots)<len(clips):
+                        for hour,minute in slots:
+                            candidate=datetime(day.year,day.month,day.day,hour,minute,tzinfo=ZoneInfo(target_timezone))
+                            if candidate>local_now:
+                                next_slots.append(candidate)
+                                if len(next_slots)>=len(clips): break
+                        day=day+timedelta(days=1)
                     progress=st.progress(0)
                     total=len(clips)*len(chosen); done=0
                     token=st.session_state["nova_postiz_token"]
@@ -286,7 +317,10 @@ else:
                         for account in chosen:
                             raw=str(account.get("identifier") or account.get("provider") or account.get("name") or "").lower()
                             platform="tiktok" if "tiktok" in raw else "instagram" if "instagram" in raw else "x" if "twitter" in raw or raw=="x" else raw
-                            payload={"type":"schedule","date":(base+timedelta(hours=gap_hours*i)).isoformat(),"shortLink":False,"tags":[],"posts":[{"integration":{"id":account["id"]},"value":[{"content":caption+"\n\n"+transcript[:180],"image":[{"id":media["id"],"path":media["path"]}]}],"settings":{"__type":platform}}]}
+                            title,tags=generate_metadata(transcript)
+                            extra_tags=" ".join(re.findall(r"#[A-Za-z0-9_]+",custom_hashtags))
+                            post_text=title+"\n\n"+caption+"\n\n"+" ".join(tags)+" "+extra_tags
+                            payload={"type":"schedule","date":next_slots[i].astimezone(timezone.utc).isoformat(),"shortLink":False,"tags":[],"posts":[{"integration":{"id":account["id"]},"value":[{"content":post_text[:2000],"image":[{"id":media["id"],"path":media["path"]}]}],"settings":{"__type":platform}}]}
                             posted=requests.post(postiz_url+"/posts",headers={"Authorization":token,"Content-Type":"application/json"},json=payload,timeout=60)
                             posted.raise_for_status()
                             done+=1; progress.progress(done/total)
