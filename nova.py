@@ -108,7 +108,7 @@ def create_clips(src):
         text=" ".join(x["text"] for x in segments if x["end"]>start and x["start"]<end)
         count=len(text.split())
         if count<12: continue
-        hits=sum(1 for word in keywords if re.search(r"\\b"+re.escape(word)+r"\\b",text.lower()))
+        hits=sum(1 for word in keywords if re.search(r"\b"+re.escape(word)+r"\b",text.lower()))
         score=count/max(1,end-start)*10+hits*.8+min(count,100)*.015
         ranked.append((score,start,end,text))
     ranked.sort(reverse=True)
