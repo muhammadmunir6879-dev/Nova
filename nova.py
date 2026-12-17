@@ -7,11 +7,23 @@ from faster_whisper import WhisperModel
 
 st.set_page_config(page_title="NOVA AI Studio", page_icon="🚀", layout="wide")
 st.markdown("""<style>
-.stApp{background:linear-gradient(135deg,#080d18,#111827 55%,#15102a);color:#f8fafc}
-.block-container{max-width:1000px;padding-top:1rem;padding-bottom:3rem}
-.nova{font-size:2.15rem;font-weight:900;letter-spacing:.08em;color:#c4f135}
-div.stButton>button{border-radius:12px;min-height:3rem;font-weight:700}
-</style><div class="nova">NOVA AI STUDIO</div><p>Upload / YouTube → AI clips → subtitles → social scheduling</p>""",unsafe_allow_html=True)
+:root{--nova-accent:#a3e635;--nova-cyan:#22d3ee;--nova-panel:rgba(17,25,43,.78)}
+.stApp{background:radial-gradient(ellipse at 12% 0%,rgba(34,211,238,.13),transparent 32%),radial-gradient(ellipse at 88% 8%,rgba(139,92,246,.18),transparent 34%),linear-gradient(145deg,#070b14 0%,#101827 52%,#090d19 100%);color:#edf4ff}
+.block-container{max-width:1120px;padding-top:1.4rem;padding-bottom:3rem}
+.nova{font-size:clamp(2rem,5vw,3.15rem);font-weight:950;letter-spacing:.13em;line-height:1.1;background:linear-gradient(90deg,#d9f99d,#67e8f9 52%,#c4b5fd);-webkit-background-clip:text;background-clip:text;color:transparent;text-shadow:0 8px 35px rgba(34,211,238,.12)}
+.nova-sub{color:#a9b8d0;font-size:.96rem;margin:.55rem 0 1.25rem}
+.nova-hero{padding:1.35rem 1.45rem;border:1px solid rgba(148,163,184,.2);border-radius:22px;background:linear-gradient(115deg,rgba(15,31,49,.92),rgba(29,25,55,.78));box-shadow:0 18px 55px rgba(0,0,0,.25);margin-bottom:1.1rem}
+[data-testid="stSidebar"]{background:linear-gradient(180deg,#101b2d,#111326);border-right:1px solid rgba(148,163,184,.16)}
+[data-testid="stVerticalBlockBorderWrapper"]{border-color:rgba(148,163,184,.18)!important;border-radius:16px}
+div.stButton>button,div.stDownloadButton>button{border:1px solid rgba(163,230,53,.38);border-radius:13px;min-height:2.85rem;font-weight:750;background:linear-gradient(110deg,rgba(132,204,22,.17),rgba(34,211,238,.12));color:#f3f8ff;transition:all .18s ease}
+div.stButton>button:hover,div.stDownloadButton>button:hover{border-color:#a3e635;color:#d9f99d;transform:translateY(-1px);box-shadow:0 8px 24px rgba(34,211,238,.12)}
+div[data-baseweb="input"]>div,div[data-baseweb="select"]>div,div[data-baseweb="textarea"]>div{background:rgba(8,15,29,.8);border-color:rgba(148,163,184,.25);border-radius:11px}
+.stSlider [data-baseweb="slider"]{padding-top:.6rem}
+h2,h3{letter-spacing:.01em;color:#e4efff}
+p,li,label{color:#d2dced}
+[data-testid="stMetric"]{background:rgba(15,23,42,.55);padding:12px 15px;border:1px solid rgba(148,163,184,.16);border-radius:14px}
+hr{border-color:rgba(148,163,184,.18)}
+</style><div class="nova-hero"><div class="nova">NOVA AI STUDIO</div><div class="nova-sub">YOUR VIDEO → VIRAL CLIPS WORKSPACE &nbsp; • &nbsp; Create · Caption · Schedule</div></div>""",unsafe_allow_html=True)
 
 WORK=Path(tempfile.gettempdir())/"nova_ai"
 WORK.mkdir(exist_ok=True)
@@ -46,7 +58,7 @@ def log_event(event,status,source="",filename="",details=""):
         st.warning("History save issue: "+str(exc)[:200])
 
 def show_history():
-    st.subheader("4. NOVA activity history")
+    st.subheader("04  ·  ACTIVITY HISTORY")
     try:
         with db() as conn:
             rows=conn.execute("SELECT * FROM history ORDER BY id DESC LIMIT 100").fetchall()
@@ -107,7 +119,7 @@ except Exception as oauth_exception:
     try: st.query_params.clear()
     except Exception: pass
 
-st.subheader("1. Video source")
+st.subheader("01  ·  VIDEO SOURCE")
 source=st.radio("Choose source",["Upload from phone","YouTube URL","Direct video URL"],horizontal=True)
 uploaded=st.file_uploader("Select a video from your phone",type=["mp4","mov","mkv","webm"]) if source=="Upload from phone" else None
 youtube_url=st.text_input("Paste YouTube URL") if source=="YouTube URL" else ""
@@ -231,7 +243,7 @@ def create_clips(src):
         count=len(text.split())
         if count<12: continue
         hits=sum(1 for word in keywords if re.search(r"\b"+re.escape(word)+r"\b",text.lower()))
-        score=count/max(1,end-start)*10+hits*.8+min(count,100)*.015
+        hook_hits=sum(1 for word in ["wait","look","imagine","actually","secret","why","how","never","truth","crazy","shocking"] if re.search(r"\\b"+word+r"\\b",text.lower()))\n        punch=sum(1 for mark in ["?","!"] if mark in text)\n        score=count/max(1,end-start)*10+hits*1.1+hook_hits*.65+punch*.25+min(count,100)*.015
         ranked.append((score,start,end,text))
     ranked.sort(reverse=True)
     selected=[]
@@ -255,7 +267,7 @@ def create_clips(src):
             escaped=str(srt).replace("\\","/").replace(":","\\:")
             vf_index=args.index("-vf")+1
             args[vf_index]+=",subtitles='"+escaped+"':force_style='FontSize=16,Outline=2,Alignment=2,MarginV=110'"
-        args += ["-c:v","libx264","-preset","veryfast","-crf","23","-c:a","aac","-b:a","128k","-movflags","+faststart",str(out)]
+        args += ["-c:v","libx264","-preset","veryfast","-crf","22","-c:a","aac","-b:a","160k","-af","loudnorm=I=-16:TP=-1.5:LRA=11","-movflags","+faststart",str(out)]
         run_cmd(args,timeout=900)
         result.append((out,start,end,transcript))
     return result
@@ -296,7 +308,7 @@ if st.button("🚀 Generate clips",type="primary",use_container_width=True):
 
 clips=st.session_state.get("nova_clips",[])
 if clips:
-    st.subheader("2. Your clips")
+    st.subheader("02  ·  YOUR GENERATED CLIPS")
     for i,(path,start,end,transcript) in enumerate(clips,1):
         left,right=st.columns([1,2])
         with left:
@@ -309,7 +321,7 @@ if clips:
             st.caption("Auto hashtag suggestions: "+" ".join(tags))
             st.write(transcript[:700])
 
-st.subheader("3. Connect TikTok, Instagram and X (Twitter)")
+st.subheader("03  ·  SOCIAL PUBLISHING")
 st.markdown("Connect your Postiz workspace once. Add your social profiles inside Postiz; NOVA will detect connected accounts.")
 if not POSTIZ_CLIENT_ID or not POSTIZ_CLIENT_SECRET:
     st.warning("One-time app-owner setup required: create a Postiz OAuth app and add its Client ID and Client Secret to Streamlit Secrets. You will not paste an API key or social passwords into NOVA.")
